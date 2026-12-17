@@ -177,6 +177,7 @@ class TechniqueApi(
     uuidGen:                 StringUuidGenerator,
     userPropertyService:     UserPropertyService,
     resourceFileService:     ResourceFileService,
+    techniquePathSanitizer:  TechniquePathSanitizer,
     configRepoPath:          String
 ) extends LiftApiModuleProvider[API] {
 
@@ -200,6 +201,7 @@ class TechniqueApi(
       case API.GetNewResources           =>
         new GetResources[API.GetNewResources.type](newTechnique = true, schema = API.GetNewResources)
       case API.DeleteResource            => DeleteResource
+      case API.CreateResource            => CreateResource
       case API.DeleteTechnique           => DeleteTechnique
       case API.GetMethods                => GetMethods
       case API.UpdateMethods             => UpdateMethods
@@ -293,6 +295,46 @@ class TechniqueApi(
   object ResourceInformation {
     def from(id: TechniqueResourceIdByName): ResourceInformation = {
       ResourceInformation(techniqueName = id.techniqueId.name, techniqueVersion = id.techniqueId.version, resourceName = id.name)
+    }
+  }
+
+  object CreateResource extends LiftApiModule {
+
+    val schema: TwoParam = API.CreateResource
+
+    override def process(
+        version:      ApiVersion,
+        path:         ApiPath,
+        resourceInfo: (String, String),
+        req:          Req,
+        params:       DefaultParams,
+        authzToken:   AuthzToken
+    ): LiftResponse = {
+      val (techniqueName, techniqueVersion) = resourceInfo
+      import zio.json.*
+      val content                           = {
+        for {
+          rawResourceName <-
+            ZIO
+              .fromOption(req.param("resourceName").toOption)
+              .orElseFail(Unexpected("Missing 'resourceName' parameter"))
+              .map(ResourceName(_))
+          // technique and resource name come from the user: they are checked before any access to the file
+          resource        <- techniquePathSanitizer.resourceFile(techniqueName, techniqueVersion, rawResourceName)
+          // TODO #30105: read the resource content, create the resource and commit the technique
+          json            <- ResourceInformation.from(resource.id).toJsonAST.toIO
+        } yield {
+          (resource.id.name.value, Json.Obj(("resources", Json.Arr(Chunk(json)))))
+        }
+      }
+      content.toLiftResponseOneMap(
+        params,
+        ResponseSchema.fromSchema(schema),
+        {
+          case (resourceName, json) =>
+            (ResponseSchema.fromSchema(schema), json, Some(s"${techniqueName}/${techniqueVersion}/${resourceName}"))
+        }
+      )
     }
   }
 
